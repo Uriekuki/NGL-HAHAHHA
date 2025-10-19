@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AnonInbox</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 400px;
+            width: 90%;
+            padding: 1.5rem;
+            transition: all 0.3s ease-in-out;
+        }
+        .card {
+            background: white;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+            padding: 1.5rem;
+            border-radius: 1.5rem;
+        }
+        #messageInput {
+            min-height: 150px;
+            resize: vertical;
+        }
+    </style>
+    <!-- Logging for Firebase -->
+    <script type="module">
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        setLogLevel('Debug');
+    </script>
+</head>
+<body>
+
+<div class="container">
+    <!-- Main Send Form View -->
+    <div id="senderView" class="card">
+        <div class="flex justify-center mb-6">
+            <svg class="w-12 h-12 text-gray-800" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+            </svg>
+        </div>
+        <h1 class="text-3xl font-extrabold text-gray-900 text-center mb-2">Send an Anon Message</h1>
+        <p class="text-sm text-gray-500 text-center mb-6">Your identity will remain secret.</p>
+
+        <form id="anonForm" onsubmit="sendMessage(event)">
+            <div class="mb-4">
+                <label for="messageInput" class="sr-only">Your Anonymous Message</label>
+                <textarea id="messageInput" 
+                          class="w-full p-4 border border-gray-300 rounded-xl focus:ring-4 focus:ring-indigo-500/50" 
+                          placeholder="Type your anonymous message here..." 
+                          maxlength="500"
+                          required></textarea>
+                <p id="charCount" class="text-xs text-gray-500 text-right mt-1">500 characters remaining</p>
+            </div>
+            
+            <button type="submit" id="submitButton"
+                    class="w-full py-3 bg-indigo-600 text-white font-semibold rounded-xl hover:bg-indigo-700 transition duration-300 shadow-md hover:shadow-lg disabled:opacity-50"
+                    disabled>
+                <span id="buttonText">Send Anonymously</span>
+            </button>
+        </form>
+    </div>
+
+    <!-- Admin Message List View (Hidden by Default) -->
+    <div id="adminView" class="card hidden">
+        <h1 class="text-3xl font-extrabold text-gray-900 text-center mb-6">Admin Inbox</h1>
+        <p class="text-sm text-gray-500 text-center mb-4">Messages are loaded in real-time from the database.</p>
+        
+        <div id="messagesList" class="space-y-4">
+            <!-- Messages will be injected here -->
+            <div class="text-center text-gray-400 p-8" id="loadingMessage">
+                <svg class="animate-spin h-5 w-5 mr-3 inline-block" viewBox="0 0 24 24">
+                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                Loading Messages...
+            </div>
+            
+        </div>
+    </div>
+    
+    <!-- Admin Toggle Button -->
+    <button id="toggleViewButton"
+            onclick="toggleView()"
+            class="mt-4 w-full py-2 bg-gray-200 text-gray-700 font-medium rounded-xl hover:bg-gray-300 transition duration-300 shadow-md">
+        Admin Access
+    </button>
+
+
+    <!-- Message/Status Modal -->
+    <div id="statusModal" class="fixed inset-0 bg-gray-900 bg-opacity-75 hidden flex justify-center items-center z-50 p-4" onclick="hideModal()">
+        <div class="bg-white p-6 rounded-2xl max-w-sm w-full text-center shadow-2xl" onclick="event.stopPropagation()">
+            <h3 id="modalTitle" class="text-xl font-bold mb-3 text-gray-800"></h3>
+            <p id="modalMessage" class="text-gray-600 mb-6"></p>
+            <button onclick="hideModal()" class="w-full py-2 bg-blue-500 text-white font-medium rounded-lg hover:bg-blue-600 transition duration-300">
+                Close
+            </button>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    // Firebase Imports
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, addDoc, onSnapshot, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Global Firebase variables
+    let app, db, auth;
+    let userId = 'anonymous'; // Default placeholder until auth is ready
+    let isAdminView = false;
+    const COLLECTION_NAME = 'anonymous_messages';
+
+    // Constants for Gemini API
+    const apiKey = ""; 
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+    
+    // UI Elements (made global for module access)
+    const input = document.getElementById('messageInput');
+    const submitButton = document.getElementById('submitButton');
+    const buttonText = document.getElementById('buttonText');
+    const charCount = document.getElementById('charCount');
+    const modal = document.getElementById('statusModal');
+    const modalTitle = document.getElementById('modalTitle');
+    const modalMessage = document.getElementById('modalMessage');
+    const senderView = document.getElementById('senderView');
+    const adminView = document.getElementById('adminView');
+    const messagesList = document.getElementById('messagesList');
+    const loadingMessage = document.getElementById('loadingMessage');
+    const toggleViewButton = document.getElementById('toggleViewButton');
+
+    const MAX_LENGTH = 500;
+
+    /**
+     * Initializes Firebase and authenticates the user.
+     */
+    async function initializeFirebase() {
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+
+        if (Object.keys(firebaseConfig).length === 0) {
+            console.error("Firebase configuration is missing.");
+            return;
+        }
+
+        app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // Authenticate the user
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        try {
+            if (initialAuthToken) {
+                await signInWithCustomToken(auth, initialAuthToken);
+            } else {
+                await signInAnonymously(auth);
+            }
+        } catch (error) {
+            console.error("Firebase Authentication failed:", error);
+        }
+
+        // Set up auth state change listener to capture the userId
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                userId = user.uid;
+                console.log(`Firebase Initialized. User ID: ${userId}`);
+            } else {
+                console.log("Firebase initialized. User is signed out/anonymous.");
+            }
+        });
+    }
+
+    /**
+     * Toggles between the message sending view and the admin message list view.
+     */
+    window.toggleView = function() {
+        isAdminView = !isAdminView;
+        
+        if (isAdminView) {
+            senderView.classList.add('hidden');
+            adminView.classList.remove('hidden');
+            toggleViewButton.textContent = 'Go Back to Sender Form';
+            // Start listening to messages when switching to admin view
+            if (db) {
+                listenForMessages();
+            } else {
+                console.warn("Database not initialized yet.");
+            }
+        } else {
+            adminView.classList.add('hidden');
+            senderView.classList.remove('hidden');
+            toggleViewButton.textContent = 'Admin Access';
+        }
+    }
+
+    /**
+     * Sets up the real-time listener for the messages from Firestore.
+     */
+    function listenForMessages() {
+        if (!db) return;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        // Use a PUBLIC path so all users/the admin can access the messages
+        const messagesCollectionRef = collection(db, 'artifacts', appId, 'public', 'data', COLLECTION_NAME);
+        
+        const q = query(messagesCollectionRef);
+
+        onSnapshot(q, (snapshot) => {
+            loadingMessage.classList.add('hidden');
+            messagesList.innerHTML = ''; 
+            
+            if (snapshot.empty) {
+                messagesList.innerHTML = '<p class="text-center text-gray-500 p-8">No anonymous messages received yet.</p>';
+                return;
+            }
+
+            snapshot.forEach((doc) => {
+                const data = doc.data();
+                const date = data.timestamp ? new Date(data.timestamp.toDate()).toLocaleString() : 'Just now';
+
+                const messageHtml = `
+                    <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                        <p class="text-sm font-semibold text-gray-800 break-words">${data.message}</p>
+                        <p class="text-xs text-gray-400 mt-2">Received: ${date}</p>
+                    </div>
+                `;
+                messagesList.innerHTML += messageHtml;
+            });
+        }, (error) => {
+            console.error("Error listening to messages:", error);
+            messagesList.innerHTML = `<div class="p-4 bg-red-100 text-red-700 rounded-lg">Error loading messages: ${error.message}</div>`;
+        });
+    }
+
+    /**
+     * Updates the character count and button state.
+     */
+    function updateCount() {
+        const remaining = MAX_LENGTH - input.value.length;
+        charCount.textContent = `${remaining} characters remaining`;
+        submitButton.disabled = input.value.trim().length === 0;
+    }
+
+    /**
+     * Displays the status modal.
+     */
+    function showModal(title, message) {
+        modalTitle.textContent = title;
+        modalMessage.textContent = message;
+        modal.classList.remove('hidden');
+    }
+
+    /**
+     * Hides the status modal.
+     */
+    window.hideModal = function() {
+        modal.classList.add('hidden');
+    }
+
+    /**
+     * Handles form submission: filters the message and saves it to Firestore.
+     */
+    window.sendMessage = async function(event) {
+        event.preventDefault();
+        const userMessage = input.value.trim();
+        if (!userMessage) return;
+
+        // --- Start Loading State ---
+        submitButton.disabled = true;
+        buttonText.textContent = 'Sending...';
+        const originalButtonClass = submitButton.className;
+        submitButton.className = originalButtonClass.replace('bg-indigo-600', 'bg-gray-400');
+        
+        try {
+            // -------------------------------------------------------------
+            // STEP 1: CONTENT FILTERING VIA GEMINI API
+            // -------------------------------------------------------------
+            const systemPrompt = `You are a secure, automated content filter. If the message is appropriate (not spam, hate speech, or malicious), you MUST respond ONLY with the exact text: "Message is safe." If the message is inappropriate or violates content policy, you MUST respond ONLY with the exact text: "Message rejected." DO NOT add any extra commentary.`;
+            
+            const userQuery = `Filter this message: "${userMessage}"`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            let response;
+            let retries = 0;
+            const maxRetries = 3;
+            let delay = 1000; 
+
+            while (retries < maxRetries) {
+                try {
+                    response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) break;
+
+                    if (response.status === 429 || response.status >= 500) {
+                        retries++;
+                        if (retries < maxRetries) {
+                            await new Promise(resolve => setTimeout(resolve, delay));
+                            delay *= 2; 
+                        }
+                    } else {
+                        throw new Error(`API Error: ${response.status} ${response.statusText}`);
+                    }
+                } catch (error) {
+                    if (retries < maxRetries) {
+                        retries++;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2;
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+
+            if (!response || !response.ok) {
+                throw new Error("Failed to get a response from the content filter.");
+            }
+
+            const result = await response.json();
+            const apiText = result.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "An unknown processing error occurred.";
+            
+            // -------------------------------------------------------------
+            // STEP 2: SAVE OR REJECT BASED ON FILTER RESPONSE
+            // -------------------------------------------------------------
+            if (apiText.includes("Message is safe")) {
+                // Message is safe, save it to Firestore
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                const messagesCollectionRef = collection(db, 'artifacts', appId, 'public', 'data', COLLECTION_NAME);
+
+                await addDoc(messagesCollectionRef, {
+                    message: userMessage,
+                    timestamp: serverTimestamp(),
+                    senderId: userId // Tracks that an anonymous user sent it
+                });
+
+                showModal("Success!", "Your message has been securely recorded in the admin inbox. Thank you for your anonymous feedback.");
+                input.value = ''; // Clear the input on success
+                updateCount();
+            } else if (apiText.includes("Message rejected")) {
+                showModal("Content Policy Violation", "Your message was rejected by the content filter. Please ensure your message is respectful and adheres to community guidelines.");
+            } else {
+                showModal("Relay Error", "The message service returned an unexpected response. Please try again.");
+            }
+
+        } catch (error) {
+            console.error("Submission Error:", error);
+            showModal("Error", "We encountered a technical issue. Please check your connection and try again.");
+        } finally {
+            // --- End Loading State ---
+            submitButton.className = originalButtonClass;
+            buttonText.textContent = 'Send Anonymously';
+            submitButton.disabled = input.value.trim().length === 0;
+        }
+    }
+
+    // Initial setup on window load
+    window.onload = () => {
+        initializeFirebase();
+        updateCount();
+        input.addEventListener('input', updateCount);
+    };
+
+</script>
+</body>
+</html>
+
